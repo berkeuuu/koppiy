@@ -548,6 +548,10 @@ public class MainActivity extends Activity {
         TextView bh = text(getString(R.string.set_barcode_hint), 13, 0xFF777788, false);
         bh.setPadding(0, 0, 0, Util.dp(this, 6));
         bar.addView(bh);
+        addSwitch(bar, R.string.set_barcode_serial, Prefs.BARCODE_SERIAL, false);
+        TextView sh = text(getString(R.string.set_barcode_serial_hint), 13, 0xFF777788, false);
+        sh.setPadding(0, 0, 0, Util.dp(this, 6));
+        bar.addView(sh);
         addSwitch(bar, R.string.set_barcode_ask_add, Prefs.BARCODE_ASK_ADD, false);
         addSwitch(bar, R.string.set_barcode_ask, Prefs.BARCODE_ASK, false);
         addSwitch(bar, R.string.set_barcode_auto, Prefs.BARCODE_AUTO_CONFIRM, false);

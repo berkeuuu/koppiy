@@ -1,6 +1,7 @@
 package com.ekrankopya.app;
 
 import android.accessibilityservice.AccessibilityService;
+import android.accessibilityservice.AccessibilityServiceInfo;
 import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
@@ -94,6 +95,7 @@ public class CopyService extends AccessibilityService {
     private String currentPkg;
     private final Map<String, Boolean> gameCache = new HashMap<>();
     private BarcodeRunner barcode;
+    private SerialBarcodeRunner serial;
 
     // Seçim ekranı
     private FrameLayout overlay;
@@ -135,6 +137,7 @@ public class CopyService extends AccessibilityService {
         wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
         prefs = Prefs.get(this);
         pal = Palette.of(this);
+        serial = new SerialBarcodeRunner(this, wm);
         prefListener = new SharedPreferences.OnSharedPreferenceChangeListener() {
             @Override
             public void onSharedPreferenceChanged(SharedPreferences sp, String key) {
@@ -150,6 +153,14 @@ public class CopyService extends AccessibilityService {
 
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
+        // Seri barkod modu kendi olaylarını izler (kapalıyken ek olay türleri hiç gelmez).
+        if (serial != null && event != null && prefs != null
+                && (serial.isRunning() || prefs.getBoolean(Prefs.BARCODE_SERIAL, false))) {
+            try {
+                serial.onEvent(event);
+            } catch (Exception ignored) {
+            }
+        }
         // Sadece hangi uygulamanın açık olduğunu izliyoruz (oyunlarda düğmeyi gizlemek için).
         if (event == null || event.getEventType() != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             return;
@@ -194,6 +205,9 @@ public class CopyService extends AccessibilityService {
             prefs.unregisterOnSharedPreferenceChangeListener(prefListener);
         }
         closeOverlay();
+        if (serial != null) {
+            serial.shutdown();
+        }
         if (bubble != null && wm != null) {
             try {
                 wm.removeView(bubble);
@@ -356,6 +370,7 @@ public class CopyService extends AccessibilityService {
 
     /** Ayarlar değişince boyut, saydamlık, tema ve görünürlüğü yeniler. */
     private void applyPrefs() {
+        updateEventTypes();
         if (bubble == null) {
             return;
         }
@@ -376,6 +391,37 @@ public class CopyService extends AccessibilityService {
         }
         bubble.setAlpha(idleAlpha());
         evaluateHidden();
+    }
+
+    /**
+     * Normalde sadece pencere değişimleri dinlenir. Seri barkod modu açıkken ekran içeriği,
+     * bildirim (Toast) ve duyuru olayları da dinlenir: barkod ekranını anında fark etmek ve
+     * "Barkod tarandı" mesajlarını yakalamak için.
+     */
+    private boolean serialEvents;
+
+    private void updateEventTypes() {
+        boolean want = prefs.getBoolean(Prefs.BARCODE_SERIAL, false);
+        if (want == serialEvents) {
+            return;
+        }
+        try {
+            AccessibilityServiceInfo info = getServiceInfo();
+            if (info == null) {
+                return;
+            }
+            int extra = AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+                    | AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED
+                    | AccessibilityEvent.TYPE_ANNOUNCEMENT;
+            if (want) {
+                info.eventTypes |= extra;
+            } else {
+                info.eventTypes = (info.eventTypes & ~extra) | AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED;
+            }
+            setServiceInfo(info);
+            serialEvents = want;
+        } catch (Exception ignored) {
+        }
     }
 
     private void updateBubbleVisibility() {
@@ -508,7 +554,7 @@ public class CopyService extends AccessibilityService {
      * true dönerse normal seçim ekranı açılmaz.
      */
     private boolean handleSpecial(AccessibilityNodeInfo root) {
-        if (barcode != null && barcode.isRunning()) {
+        if ((barcode != null && barcode.isRunning()) || (serial != null && serial.isRunning())) {
             return true;
         }
         if (prefs.getBoolean(Prefs.BARCODE_DEBUG, false)) {
@@ -525,6 +571,12 @@ public class CopyService extends AccessibilityService {
             ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
             cm.setPrimaryClip(ClipData.newPlainText("Koppiy ekran dökümü", text));
             toast(R.string.toast_dump_copied);
+            return true;
+        }
+        // Seri mod açıksa öncelik onda; kapalıysa normal barkod modu eskisi gibi çalışır.
+        if (serial != null && prefs.getBoolean(Prefs.BARCODE_SERIAL, false)
+                && BarcodeRunner.looksLikeBarcodeScreen(root)) {
+            serial.start();
             return true;
         }
         if (prefs.getBoolean(Prefs.BARCODE, false) && BarcodeRunner.looksLikeBarcodeScreen(root)) {

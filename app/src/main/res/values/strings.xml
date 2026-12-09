@@ -96,6 +96,8 @@
     <string name="set_barcode">Barkod (Migpack)</string>
     <string name="set_barcode_on">Barkod modu</string>
     <string name="set_barcode_hint">Migpack\'te \"Okutmanız Gereken Barkodlar\" ekranındayken Koppiy düğmesine dokununca barkodları okuyup tek tek ekler. Donuk çantası gibi uyarıları asla kendisi onaylamaz.</string>
+    <string name="set_barcode_serial">Seri barkod modu (hızlı)</string>
+    <string name="set_barcode_serial_hint">Barkod ekranı açılınca üstte \"Seri ekle\" düğmesi çıkar; bir kez basman yeter, ayrıca sormadan barkodları art arda hızlıca ekler. Her barkodu yazdıktan sonra kontrol eder, bir sorun görürse durur. Açıkken Koppiy düğmesi de seri modu başlatır.</string>
     <string name="set_barcode_ask_add">Barkodları eklemeden önce sor</string>
     <string name="set_barcode_auto">Mağaza onay sorusunu otomatik onayla</string>
     <string name="set_barcode_auto_hint">Bitir\'e basınca çıkan "paketi mağazadan sorunsuz aldınız mı" sorusuna Evet der. Donuk çantası uyarısına hiçbir zaman dokunmaz, onu sen onaylarsın. Açmadan önce paketleri kontrol ettiğinden emin ol.</string>

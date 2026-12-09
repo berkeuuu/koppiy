@@ -42,6 +42,8 @@ final class Prefs {
     static final String BARCODE = "barcode_mode";
     static final String BARCODE_AUTO_CONFIRM = "barcode_auto_confirm";
     static final String BARCODE_ASK_ADD = "barcode_ask_add";
+    /** Seri barkod modu: barkod ekranı açılınca "Seri ekle" düğmesi çıkar, sormadan hızlı ekler. */
+    static final String BARCODE_SERIAL = "barcode_serial";
     static final String BARCODE_ASK = "barcode_ask_finish";
     static final String BARCODE_DEBUG = "barcode_debug";
 
