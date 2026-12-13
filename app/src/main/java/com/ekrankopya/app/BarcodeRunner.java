@@ -388,6 +388,29 @@ final class BarcodeRunner {
             sb.append("  ").append(f.code).append("  kart içi düğüm sayısı: ")
                     .append(s.cardNodes(f)).append('\n');
         }
+        // Ekranda görünmeyen ama ağaçta duran barkodlar (kaydırmadan okunabilir mi diye bakmak için)
+        Set<String> hidden = new java.util.LinkedHashSet<>();
+        for (Rec r : s.all) {
+            if (r.visible || r.edit) {
+                continue;
+            }
+            for (String t : new String[]{r.text, r.desc}) {
+                if (t == null) {
+                    continue;
+                }
+                Matcher m = BARCODE.matcher(t);
+                while (m.find()) {
+                    String c = m.group();
+                    if (order == null || c.startsWith(order)) {
+                        hidden.add(c);
+                    }
+                }
+            }
+        }
+        sb.append("Görünmeyen (ağaçta duran) barkodlar: ").append(hidden.size()).append('\n');
+        for (String c : hidden) {
+            sb.append("  ").append(c).append('\n');
+        }
         Rec e = s.findEdit();
         sb.append("Yazma alanı: ").append(e == null ? "YOK" : e.cls + " id=" + e.id).append('\n');
         Rec ekle = s.findButton("ekle");

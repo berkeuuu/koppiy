@@ -19,6 +19,7 @@ import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -360,6 +361,62 @@ final class SerialBarcodeRunner {
         worker.start();
     }
 
+    // ---- öğrenilenleri hatırla (her siparişte baştan öğrenmesin)
+
+    private static final String L_EVENTS = "serial_learn_events_";
+    private static final String L_CARD = "serial_learn_card_";
+    private static final String L_CLEARS = "serial_learn_clears_";
+    /** Bu cihazda olay yolu daha önce kanıtlandı mı (kaydedilmiş bilgi)? */
+    private boolean learnedEvents;
+
+    private String learnKey() {
+        return pkg == null ? "?" : pkg;
+    }
+
+    private void loadLearned() {
+        String k = learnKey();
+        learnedEvents = prefs.getBoolean(L_EVENTS + k, false);
+        cardOk = prefs.getBoolean(L_CARD + k, false) ? 1 : 0;
+        int c = prefs.getInt(L_CLEARS + k, -1);
+        clearsField = c < 0 ? null : Boolean.valueOf(c == 1);
+    }
+
+    private void saveLearned() {
+        String k = learnKey();
+        SharedPreferences.Editor e = prefs.edit();
+        e.putBoolean(L_EVENTS + k, eventsWork && !eventsBroken);
+        e.putBoolean(L_CARD + k, cardOk >= 1 && !cardBroken);
+        if (clearsField == null) {
+            e.remove(L_CLEARS + k);
+        } else {
+            e.putInt(L_CLEARS + k, clearsField ? 1 : 0);
+        }
+        e.apply();
+    }
+
+    /** Hızlı yolda bir şey beklendiği gibi gitmezse: öğrenilenleri sil, sonraki sefer baştan güvenli öğrensin. */
+    private void forgetLearned() {
+        String k = learnKey();
+        prefs.edit().remove(L_EVENTS + k).remove(L_CARD + k).remove(L_CLEARS + k).apply();
+        learnedEvents = false;
+    }
+
+    private void toast(final String text) {
+        ui.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    Toast.makeText(svc, text, Toast.LENGTH_LONG).show();
+                } catch (Exception ignored) {
+                }
+            }
+        });
+    }
+
+    private static String secs(long ms) {
+        return String.format(TR, "%.1f", ms / 1000f);
+    }
+
     private void hideOfferAsync() {
         ui.post(new Runnable() {
             @Override
@@ -585,6 +642,21 @@ final class SerialBarcodeRunner {
         }
     }
 
+    /** Düğüm hâlâ ekranda ve görünür mü? (Tek, hafif bir sorgu.) */
+    private static boolean refreshOk(Rec r) {
+        try {
+            return r.node.refresh() && r.node.isVisibleToUser();
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** Tüm ekranı kopyalamadan: hâlâ barkod ekranında mıyız? */
+    private boolean stillBarcodeScreen() {
+        AccessibilityNodeInfo r = root();
+        return r != null && quickIsBarcodeScreen(r);
+    }
+
     // ---- kaydırma
 
     private void swipe(boolean forward, Snapshot s, String order) {
@@ -658,6 +730,32 @@ final class SerialBarcodeRunner {
         return null;
     }
 
+    /**
+     * Android'in kendi yatay liste türleri: kaydırılabildiklerinde kaydırma eylemini mutlaka bildirirler.
+     * (Dikey sayfa kaydırması sayılmaz; yalnızca kartların yatay listesi.)
+     */
+    private static boolean isStdList(Rec r) {
+        return r.cls.contains("HorizontalScrollView") || r.cls.contains("RecyclerView");
+    }
+
+    /**
+     * Barkod kartlarının üstünde standart bir liste var ama "kaydırılabilir" değil mi?
+     * Android bu durumda içeriğin tamamen sığdığını söyler: kaydırmaya gerek yok.
+     */
+    private static boolean fitsOnScreen(Snapshot s, String order) {
+        List<Found> f = s.founds(order);
+        if (f.isEmpty()) {
+            return false;
+        }
+        for (Rec a = f.get(0).rec.parent; a != null; a = a.parent) {
+            if (isStdList(a)) {
+                return !a.scroll && !hasAction(a.node, AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+                        && !hasAction(a.node, AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD);
+            }
+        }
+        return false;
+    }
+
     private static boolean hasAction(AccessibilityNodeInfo n, int id) {
         try {
             for (AccessibilityNodeInfo.AccessibilityAction a : n.getActionList()) {
@@ -678,6 +776,14 @@ final class SerialBarcodeRunner {
         int other = forward ? AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
                 : AccessibilityNodeInfo.ACTION_SCROLL_FORWARD;
         Rec list = listOf(s0, order);
+        if (list == null && fitsOnScreen(s0, order)) {
+            // Kartların listesi var ama kaydırılamıyor: hepsi zaten ekranda, boşuna kaydırıp beklemeyelim.
+            return false;
+        }
+        if (list != null && !hasAction(list.node, want) && !hasAction(list.node, other)
+                && isStdList(list)) {
+            return false;
+        }
         if (list != null) {
             boolean canWant = hasAction(list.node, want);
             // Barkodların bulunduğu liste "o yöne kayamam" diyorsa kenardayız: boşuna beklemeyelim.
@@ -738,8 +844,7 @@ final class SerialBarcodeRunner {
     }
 
     /** Barkodu alana yazar ve geri okuyarak doğrular. Alanın düğümünü döndürür. */
-    private AccessibilityNodeInfo putText(Snapshot s, String code) {
-        Rec e = s.findEdit();
+    private AccessibilityNodeInfo putText(Rec e, String code) {
         if (e == null) {
             throw new Fail("Barkod yazma alanını bulamadım. Durdum.");
         }
@@ -774,7 +879,7 @@ final class SerialBarcodeRunner {
                 // Bazı uygulamalar alanın içeriğini göstermiyor; eski mod gibi kabul et.
                 return node;
             }
-            sleep(40);
+            sleep(20);
         }
     }
 
@@ -790,7 +895,8 @@ final class SerialBarcodeRunner {
         long end = System.currentTimeMillis() + 4500;
         int round = 0;
         while (System.currentTimeMillis() < end) {
-            sleep(45);
+            // Olay sayacı ucuz (telefona soru sormaz): sık bak. Ekranı okuyan kontroller daha seyrek.
+            sleep(15);
             round++;
             String bad = badEvent;
             if (bad != null) {
@@ -801,10 +907,10 @@ final class SerialBarcodeRunner {
             if (eventsWork && okEvents.get() - evStart >= clicks) {
                 return;
             }
-            if (!okWasVisible && okVisible()) {
+            if (!okWasVisible && round % 3 == 0 && okVisible()) {
                 return;
             }
-            if (watchCard && round % 3 == 0) {
+            if (watchCard && round % 9 == 0) {
                 Snapshot s = snap();
                 if (s != null) {
                     for (Found f : s.founds(order)) {
@@ -815,6 +921,8 @@ final class SerialBarcodeRunner {
                 }
             }
         }
+        // Hızlı yol bu sefer tutmadı: kayıtlı bilgileri sil ki bir sonraki sefer güvenli yoldan yeniden öğrensin.
+        forgetLearned();
         throw new Fail(code + " için \"Barkod tarandı\" yazısını göremedim. Eklenmemiş olabilir, durdum. "
                 + index + "/" + total + " eklendi.");
     }
@@ -836,14 +944,13 @@ final class SerialBarcodeRunner {
                 if (clearsField == null) {
                     clearsField = Boolean.TRUE;
                 }
-                sleep(40);
+                sleep(20);
                 return;
             }
-            sleep(40);
+            sleep(20);
         }
-        if (clearsField == null) {
-            clearsField = Boolean.FALSE;
-        }
+        // Alan boşalmadı: uygulama boşaltmıyor (ya da artık boşaltmıyor), bundan sonra beklemeyelim.
+        clearsField = Boolean.FALSE;
     }
 
     // ---- ana akış
@@ -852,11 +959,16 @@ final class SerialBarcodeRunner {
         okEvents.set(0);
         badEvent = null;
         clearsField = null;
+        long tStart = System.currentTimeMillis();
         status("Seri barkod: barkodlar okunuyor…");
         Snapshot first = needScreen();
         String order = first.orderNo();
         AccessibilityNodeInfo r0 = root();
         pkg = (r0 == null || r0.getPackageName() == null) ? null : r0.getPackageName().toString();
+        // Önceki siparişlerde öğrenilenler (olay yolu, kart işareti, alanın boşalması)
+        cardBroken = false;
+        eventsBroken = false;
+        loadLearned();
 
         // 1) Listeyi en başa al
         for (int i = 0; i < 15; i++) {
@@ -961,17 +1073,18 @@ final class SerialBarcodeRunner {
         Set<String> done = new HashSet<>();
         long t0 = System.currentTimeMillis();
         evStart = okEvents.get();
-        eventsWork = false;
         eventStreak = 0;
-        eventsBroken = false;
-        cardOk = 0;
-        cardBroken = false;
+        eventsWork = learnedEvents;
         int clicks = 0;
         String prevCode = null;
         boolean prevWatched = false;
         int prevCardBefore = -1;
         boolean prevSafe = false;
         int prevEv = 0;
+        // Yazma alanı ve Ekle düğmesi bir kez bulunur, sonra tekrar kullanılır (her seferinde ekranı
+        // baştan okumamak için). Ekrandan kalkmışlarsa yeniden bulunur.
+        Rec fieldRec = null;
+        Rec ekleRec = null;
         for (int i = 0; i < n; i++) {
             String code = pending.get(i);
             if (!done.add(code)) {
@@ -979,41 +1092,53 @@ final class SerialBarcodeRunner {
             }
             status("Seri ekleniyor " + (i + 1) + "/" + n + "\n" + code);
 
-            Snapshot s = needScreen();
-            boolean okNow = s.hasVisibleText(OK_TEXT);
+            // Hafif yol: olay yolu kanıtlıysa kart izlemeye gerek yok; tüm ekranı okumadan,
+            // sadece hâlâ barkod ekranında mıyız ve alan/düğme yerinde mi diye bakılır.
+            boolean light = eventsWork && fieldRec != null && ekleRec != null
+                    && refreshOk(fieldRec) && refreshOk(ekleRec) && stillBarcodeScreen();
 
-            // --- Önceki barkoddan öğren: kartı işaretlendi mi?
-            if (prevWatched) {
-                for (Found f : s.founds(order)) {
-                    if (f.code.equals(prevCode)) {
-                        if (s.cardNodes(f) > prevCardBefore) {
-                            cardOk++;
-                        } else {
-                            cardBroken = true;
+            Snapshot s = null;
+            boolean okNow = false;
+            boolean watchCard = false;
+            int cardBefore = -1;
+            if (!light) {
+                s = needScreen();
+                okNow = s.hasVisibleText(OK_TEXT);
+
+                // --- Önceki barkoddan öğren: kartı işaretlendi mi?
+                if (prevWatched) {
+                    for (Found f : s.founds(order)) {
+                        if (f.code.equals(prevCode)) {
+                            if (s.cardNodes(f) > prevCardBefore) {
+                                cardOk++;
+                            } else {
+                                cardBroken = true;
+                            }
+                            break;
                         }
+                    }
+                    prevWatched = false;
+                }
+
+                boolean cardVisible = false;
+                boolean cardScanned = false;
+                for (Found f : s.founds(order)) {
+                    if (f.code.equals(code)) {
+                        cardBefore = s.cardNodes(f);
+                        cardVisible = cardBefore >= 0;
+                        cardScanned = isScanned(s, f);
                         break;
                     }
                 }
-                prevWatched = false;
+                watchCard = cardVisible && !cardScanned;
+                if (cardVisible && cardScanned) {
+                    // Bu arada okutulmuş görünüyor: tekrar ekleme.
+                    continue;
+                }
+                fieldRec = s.findEdit();
+                ekleRec = s.findButton("ekle");
             }
             boolean cardWorks = cardOk >= 1 && !cardBroken;
-
-            boolean cardVisible = false;
-            boolean cardScanned = false;
-            int cardBefore = -1;
-            for (Found f : s.founds(order)) {
-                if (f.code.equals(code)) {
-                    cardBefore = s.cardNodes(f);
-                    cardVisible = cardBefore >= 0;
-                    cardScanned = isScanned(s, f);
-                    break;
-                }
-            }
-            boolean watchCard = cardVisible && !cardScanned;
-            if (cardVisible && cardScanned) {
-                // Bu arada okutulmuş görünüyor: tekrar ekleme.
-                continue;
-            }
 
             // Hızlı yol kanıtlanmadıysa "Barkod tarandı" yazısının gitmesini bekle (eski güvenli yol).
             boolean fast = eventsWork || (cardWorks && watchCard);
@@ -1021,11 +1146,17 @@ final class SerialBarcodeRunner {
                 waitToastGone();
                 s = needScreen();
                 okNow = false;
+                fieldRec = s.findEdit();
+                ekleRec = s.findButton("ekle");
             }
 
-            AccessibilityNodeInfo field = putText(s, code);
+            AccessibilityNodeInfo field = putText(fieldRec, code);
 
-            Rec ekle = needScreen().findButton("ekle");
+            Rec ekle = ekleRec;
+            if (ekle == null || !refreshOk(ekle)) {
+                ekle = needScreen().findButton("ekle");
+                ekleRec = ekle;
+            }
             if (ekle == null) {
                 throw new Fail("Ekle düğmesini bulamadım. Durdum. " + clicks + "/" + n + " eklendi.");
             }
@@ -1049,7 +1180,16 @@ final class SerialBarcodeRunner {
             if (evNow - evStart > clicks) {
                 eventsBroken = true; // basıştan fazla olay: sayaca güvenilmez
             }
-            eventsWork = !eventsBroken && eventStreak >= 2;
+            if (eventsBroken && learnedEvents) {
+                forgetLearned();
+            }
+            eventsWork = !eventsBroken && (learnedEvents || eventStreak >= 2);
+            if (!eventsWork && okBefore && !(watchCard && cardWorks)) {
+                // Olay yolu az önce güvenilmez çıktı ve yazı hâlâ ekranda: eski güvenli yola dön,
+                // yazının gitmesini bekle ki bu basışın sonucunu doğrulayabilelim.
+                waitToastGone();
+                okBefore = false;
+            }
 
             badEvent = null;
             prevEv = okEvents.get();
@@ -1063,12 +1203,16 @@ final class SerialBarcodeRunner {
             prevWatched = watchCard;
             prevCardBefore = cardBefore;
             settleField(field, code);
+            saveLearned();
         }
-        long secs = Math.max(1, (System.currentTimeMillis() - t0 + 500) / 1000);
+        long tEnd = System.currentTimeMillis();
+        long secs = Math.max(1, (tEnd - t0 + 500) / 1000);
         String msg = clicks + " barkod eklendi (" + secs + " sn).";
         if (clicks < n) {
             msg += " " + (n - clicks) + " tanesi bu arada okutulmuş göründüğü için eklenmedi.";
         }
+        toast("Koppiy: " + clicks + " barkod · okuma " + secs(t0 - tStart) + " sn · ekleme "
+                + secs(tEnd - t0) + " sn" + (clicks > 0 ? " (barkod başı " + secs((tEnd - t0) / clicks) + " sn)" : ""));
         finishStage(msg);
     }
 
